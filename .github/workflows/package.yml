@@ -35,3 +35,37 @@ jobs:
           name: waterrower-local-ble-hacs
           path: dist/*.zip
           if-no-files-found: error
+
+  # HACS lists GitHub releases, not tags. Forgejo mirrors tags to GitHub.
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create the GitHub release when missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version custom_components/waterrower_ble/manifest.json)
+          if [[ "$TAG" == "v$version" ]]; then
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "Stable release tags must point to a commit on main" >&2
+              exit 1
+            }
+            kind=--latest
+          elif [[ "$TAG" =~ ^"v$version"-rc\.[1-9][0-9]*$ ]]; then
+            kind=--prerelease
+          else
+            echo "Tag $TAG must be v$version or v$version-rc.N" >&2
+            exit 1
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "$kind"
+          fi

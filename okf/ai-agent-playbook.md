@@ -62,6 +62,7 @@ own or administer.
 * Any new Home Assistant service requires an entry in `services.yaml`, schema
   validation, clear error messages, and README/OKF documentation.
 * Bump `manifest.json`'s version when a releasable feature or bug fix changes.
+  Bump once per release, not per change, and follow the README's tag convention.
 
 # Verification instructions
 
