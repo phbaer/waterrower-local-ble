@@ -39,6 +39,10 @@ jobs:
     needs: test-and-package
     runs-on: node
     steps:
+      - name: Install git, which the runner image lacks
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
