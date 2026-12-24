@@ -1,14 +1,48 @@
 #!/usr/bin/env bash
 # Local controller for a WaterRower LightRing BLE (firmware protocol v2.1).
 # Requires BlueZ, gdbus, and a previously discovered LightRing BF.
+# Set LIGHTRING_ADDRESS to choose a ring when BlueZ knows more than one.
 set -euo pipefail
 
-readonly DEVICE_PATH="/org/bluez/hci0/dev_D7_FC_EB_0B_B5_BF"
-readonly CONTROL_PATH="${DEVICE_PATH}/service000e/char0016"
+readonly DEVICE_NAME="LightRing BF"
+readonly CONTROL_UUID="e54b0003-67f5-479e-8711-b3b99198ce6c"
+readonly RESOLVE_ATTEMPTS=20
 
 usage() {
-  printf 'Usage: %s {off|red|green|blue|white|rgb R G B}\n' "$0"
+  printf 'Usage: [LIGHTRING_ADDRESS=AA:BB:CC:DD:EE:FF] %s {off|red|green|blue|white|rgb R G B}\n' "$0"
 }
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+# Print one line per BlueZ object: its quoted path, then its properties.
+bluez_objects() {
+  gdbus call --system --dest org.bluez --object-path / \
+    --method org.freedesktop.DBus.ObjectManager.GetManagedObjects |
+    sed -E "s#'/org/bluez[^']*': \{#\n&#g"
+}
+
+find_device() {
+  local filter="'(Name|Alias)': <'${DEVICE_NAME}'>"
+  if [[ -n "${LIGHTRING_ADDRESS:-}" ]]; then
+    [[ "$LIGHTRING_ADDRESS" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] ||
+      fail 'LIGHTRING_ADDRESS must look like AA:BB:CC:DD:EE:FF.'
+    filter="'Address': <'${LIGHTRING_ADDRESS^^}'>"
+  fi
+  bluez_objects | grep "'org.bluez.Device1'" | grep -E "$filter" | cut -d"'" -f2 || true
+}
+
+find_control() {
+  bluez_objects | grep -F "'${DEVICE_PATH}/" | grep "'org.bluez.GattCharacteristic1'" |
+    grep -F "'UUID': <'${CONTROL_UUID}'>" | cut -d"'" -f2 | head -n 1 || true
+}
+
+if [[ "${1:-}" != rgb && $# -ne 1 ]]; then
+  usage >&2
+  exit 2
+fi
 
 case "${1:-}" in
   off)   green=0; red=0; blue=0 ;;
@@ -29,8 +63,11 @@ case "${1:-}" in
   *) usage >&2; exit 2 ;;
 esac
 
-# The device's current address is a random-static address. Update DEVICE_PATH
-# above if it changes after a factory reset or firmware update.
+DEVICE_PATH=$(find_device)
+[[ -n "$DEVICE_PATH" ]] || fail "No ${DEVICE_NAME} is known to BlueZ; run a Bluetooth scan first."
+[[ "$DEVICE_PATH" != *$'\n'* ]] || fail "Several matching devices found; set LIGHTRING_ADDRESS."
+readonly DEVICE_PATH
+
 connected=false
 cleanup() {
   if [[ "$connected" == true ]]; then
@@ -43,6 +80,15 @@ trap cleanup EXIT
 gdbus call --system --dest org.bluez --object-path "$DEVICE_PATH" \
   --method org.bluez.Device1.Connect >/dev/null
 connected=true
+
+# BlueZ may still be resolving GATT services when Connect returns.
+CONTROL_PATH=""
+for ((attempt = 0; attempt < RESOLVE_ATTEMPTS; attempt++)); do
+  CONTROL_PATH=$(find_control)
+  [[ -z "$CONTROL_PATH" ]] || break
+  sleep 0.25
+done
+[[ -n "$CONTROL_PATH" ]] || fail "The device does not offer the LightRing control characteristic."
 
 # Command 0 is a solid colour; its payload order is G, R, B.
 gdbus call --system --dest org.bluez --object-path "$CONTROL_PATH" \

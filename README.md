@@ -116,7 +116,8 @@ tagged repository source directly; the archive contains the required
 
 ## Standalone local CLI
 
-`./lightringctl` controls the WaterRower LightRing BF discovered on this host.
+`./lightringctl` controls a WaterRower LightRing BF that BlueZ on this host has
+already discovered. Set `LIGHTRING_ADDRESS` if it knows more than one.
 It uses the LightRing's unauthenticated BLE control characteristic:
 
 ```sh
