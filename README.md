@@ -151,8 +151,8 @@ tagged repository source directly; the archive contains the required
 
 ### Publishing a release
 
-Pushing a version tag to Forgejo mirrors it to GitHub, where the workflow runs
-the tests and creates the release that HACS lists:
+Pushing a version tag to Forgejo mirrors it to GitHub. On both, the workflow
+runs the tests and then creates a release; HACS lists the one on GitHub:
 
 ```sh
 git tag -a v1.2.0-rc.1 -m "v1.2.0-rc.1"
@@ -162,6 +162,9 @@ git push origin v1.2.0-rc.1
 * `vMAJOR.MINOR.PATCH-rc.N` creates a pre-release and may point to a pull
   request branch. Use a new `N` for every revision.
 * `vMAJOR.MINOR.PATCH` creates the latest stable release and must be on `main`.
+
+Forgejo's release notes list the commits since the previous tag, or since the
+previous stable tag for a stable release. An existing release is never changed.
 
 The version in `manifest.json` and `pyproject.toml` stays `MAJOR.MINOR.PATCH`,
 without the `-rc.N` suffix, and must match the tag.

@@ -32,3 +32,59 @@ jobs:
           name: waterrower-local-ble-hacs
           path: dist/*.zip
           if-no-files-found: error
+
+  # Mirrors the release job in .github/workflows/package.yml.
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-package
+    runs-on: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create the Forgejo release when missing
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASES_URL: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases
+        run: |
+          version=$(node -p 'require("./custom_components/waterrower_ble/manifest.json").version')
+          previous=(git describe --tags --abbrev=0 --match 'v*')
+          if [[ "$TAG" == "v$version" ]]; then
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "Stable release tags must point to a commit on main" >&2
+              exit 1
+            }
+            prerelease=false
+            previous+=(--exclude '*-rc.*')
+          elif [[ "$TAG" =~ ^"v$version"-rc\.[1-9][0-9]*$ ]]; then
+            prerelease=true
+          else
+            echo "Tag $TAG must be v$version or v$version-rc.N" >&2
+            exit 1
+          fi
+          since=$("${previous[@]}" HEAD^ 2>/dev/null || true)
+          NOTES=$(git log --no-merges --format='- %s' "${since:+$since..}HEAD")
+          export NOTES PRERELEASE=$prerelease
+          node --input-type=module <<'EOF'
+          const { TOKEN, TAG, RELEASES_URL, NOTES, PRERELEASE } = process.env;
+          const headers = { Authorization: `token ${TOKEN}`, "Content-Type": "application/json" };
+          const signal = AbortSignal.timeout(60_000);
+          const existing = await fetch(`${RELEASES_URL}/tags/${TAG}`, { headers, signal });
+          if (existing.ok) {
+            console.log(`Release ${TAG} already exists`);
+          } else if (existing.status !== 404) {
+            throw new Error(`Looking up ${TAG} failed: HTTP ${existing.status}`);
+          } else {
+            const body = JSON.stringify({
+              tag_name: TAG, name: TAG, body: NOTES, prerelease: PRERELEASE === "true",
+            });
+            const created = await fetch(RELEASES_URL, { method: "POST", headers, body, signal });
+            if (!created.ok) {
+              throw new Error(`Creating ${TAG} failed: HTTP ${created.status} ${await created.text()}`);
+            }
+            console.log(`Created release ${TAG}`);
+          }
+          EOF
