@@ -55,6 +55,7 @@ adapter.
 | `custom_components/waterrower_ble/light.py` | RGB entity and BLE writes |
 | `custom_components/waterrower_ble/effects.py` | Dependency-free effect registry and frame/timeline builders |
 | `custom_components/waterrower_ble/rowing_effects.py` | Dependency-free effects built from SmartRow telemetry |
+| `custom_components/waterrower_ble/stroke_clock.py` | Dependency-free stroke timing from late reports |
 | `custom_components/waterrower_ble/protocol.py` | Dependency-free command encoding |
 | `custom_components/waterrower_ble/smartrow_session.py` | SmartRow connection, handshake, and shared telemetry |
 | `custom_components/waterrower_ble/smartrow_protocol.py` | Dependency-free SmartRow frame decoding |

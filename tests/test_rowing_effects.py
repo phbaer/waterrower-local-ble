@@ -89,14 +89,12 @@ class RowingEffectTest(unittest.TestCase):
     def test_rhythm_reacts_while_the_interval_is_unknown(self) -> None:
         self.assertEqual(self._levels(None, 0.6, (0, 0.4, 0.7, 1, 5)), [255, 115, 51, 20, 20])
 
-    def test_rhythm_flashes_ahead_of_the_next_stroke_only_once(self) -> None:
+    def test_rhythm_flashes_ahead_of_every_stroke(self) -> None:
         # Interval 2.5 s, lead 0.6 s: swell from 1.7 s, flash at 1.9 s.
-        self.assertEqual(
-            self._levels(2.5, 0.6, (1.6, 1.8, 1.95, 2.3, 2.6, 3, 4.45)),
-            [20, 115, 255, 115, 51, 20, 20],
-        )
-        # The report that follows continues the fade instead of flashing again.
-        self.assertEqual(self._levels(2.5, 0.6, (0, 0.35)), [51, 20])
+        expected = [20, 115, 255, 115, 51, 20]
+        times = (1.6, 1.8, 1.95, 2.3, 2.6, 3)
+        self.assertEqual(self._levels(2.5, 0.6, times), expected)
+        self.assertEqual(self._levels(2.5, 0.6, tuple(t + 2.5 for t in times)), expected)
 
     def test_consistency_compares_with_previous_strokes(self) -> None:
         for latest, expected in ((105, "GREEN"), (120, "RED"), (80, "BLUE")):

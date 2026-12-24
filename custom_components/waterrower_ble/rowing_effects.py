@@ -63,7 +63,7 @@ class RowingData:
     active: bool = False
     power: float = 0
     seconds_since_stroke: float = 0
-    # Typical time between recent strokes; None until it is known.
+    # Time between strokes; None when the next one cannot be predicted.
     stroke_interval: float | None = None
     # Peak force of recent strokes, oldest first.
     peak_forces: tuple[int, ...] = ()
@@ -151,17 +151,11 @@ def _consistency_color(peak_forces: tuple[int, ...]) -> Color:
 
 
 def _beat_level(data: RowingData, lead: float) -> float:
-    """Return the flash brightness, running ahead of stroke reports by ``lead``.
-
-    Only the next stroke is predicted, so the flashing ends with the rowing.
-    """
+    """Return the flash brightness, running ahead of the strokes by ``lead``."""
     since_flash = data.seconds_since_stroke
     if data.stroke_interval is not None:
-        since_flash += min(lead, data.stroke_interval)
-        until_next = data.stroke_interval - since_flash
-        if until_next <= 0:
-            since_flash = -until_next
-        elif until_next < BEAT_RISE_SECONDS:
+        since_flash = (since_flash + lead) % data.stroke_interval
+        if data.stroke_interval - since_flash < BEAT_RISE_SECONDS:
             return BEAT_RISE_LEVEL
     return next(
         (level for until, level in BEAT_FADE if since_flash < until), BEAT_REST_LEVEL

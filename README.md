@@ -71,7 +71,7 @@ With a SmartRow configured, three more effects follow your workout:
 | Effect | Shows |
 | --- | --- |
 | `Rowing Power` | Your power zone as one colour |
-| `Rowing Rhythm` | A flash in the power zone colour on every stroke, timed ahead from your recent rhythm |
+| `Rowing Rhythm` | A flash in the power zone colour on every stroke, timed from your stroke rate |
 | `Rowing Consistency` | The latest stroke's peak force against the previous five: green within 10 %, red stronger, blue weaker |
 
 The power zones are green, lime, yellow, orange, and red. By default they start at
@@ -93,8 +93,9 @@ WaterRower Local BLE** has two options. A running effect picks up changes
 immediately.
 
 * **Full-scale power** (50 to 1000 W): where the ring turns red.
-* **Rhythm lead time** (0 to 2 s, default 0.6 s): the SmartRow reports a stroke
-  only after it happened, so `Rowing Rhythm` predicts the next one. Increase the
+* **Rhythm lead time** (0 to 2 s, default 0.6 s): the SmartRow reports strokes
+  late, so `Rowing Rhythm` keeps its own beat at your stroke rate and lets the
+  reports only correct it. This sets how far the flash runs ahead. Increase the
   lead if the flash comes too late, decrease it if it comes too early.
 
 ### Adding an effect
