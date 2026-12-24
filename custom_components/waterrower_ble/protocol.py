@@ -11,6 +11,7 @@ COMMAND_TIMELINE_FIRST_HALF = 0x05
 COMMAND_TIMELINE_SECOND_HALF = 0x0D
 LED_COUNT = 52
 TIMELINE_HALF_LENGTH = LED_COUNT // 2
+STILL_FRAME_DURATION_MS = 40
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,22 @@ def timeline_commands(animation_id: int, frames: list[TimelineFrame]) -> tuple[b
     first = _timeline_command(COMMAND_TIMELINE_FIRST_HALF, animation_id, frames[:TIMELINE_HALF_LENGTH])
     second = _timeline_command(COMMAND_TIMELINE_SECOND_HALF, animation_id, frames[TIMELINE_HALF_LENGTH:])
     return first, second
+
+
+def still_image_commands(
+    animation_id: int, slot: int, pixels: list[tuple[int, int, int]]
+) -> tuple[bytes, ...]:
+    """Encode a static frame as an animation that never changes.
+
+    Starting a slot that has no timeline showed nothing on a physical ring, so
+    static frames take the same path as the animations that do play.
+    """
+    timeline = [TimelineFrame(STILL_FRAME_DURATION_MS, slot, 0)] * LED_COUNT
+    return (
+        pixel_frame_command(slot, pixels),
+        *timeline_commands(animation_id, timeline),
+        start_frame_command(animation_id),
+    )
 
 
 def _timeline_command(command_id: int, animation_id: int, frames: list[TimelineFrame]) -> bytes:

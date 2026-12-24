@@ -11,12 +11,13 @@ from collections.abc import Callable
 import colorsys
 from dataclasses import dataclass
 
-from .effects import NATIVE_FRAME_ID, breathing_gain, scaled_color
+from .effects import NATIVE_FRAME_ID, STILL_ANIMATION_ID, breathing_gain, scaled_color
 from .protocol import (
     LED_COUNT,
     TimelineFrame,
     pixel_frame_command,
     start_frame_command,
+    still_image_commands,
     timeline_commands,
 )
 
@@ -24,6 +25,8 @@ Color = tuple[int, int, int]
 
 DEFAULT_FULL_SCALE_POWER_WATTS = 250
 POWER_BAND_WATTS = 25
+# Pulsing to fully dark looks like flicker.
+MIN_RHYTHM_GAIN = 64
 STROKE_RATE_STEP = 2
 MIN_STROKE_RATE = 10
 MAX_STROKE_RATE = 60
@@ -42,6 +45,10 @@ class RowingData:
 
 
 RowingEffectBuilder = Callable[[RowingData, int, int], tuple[bytes, ...]]
+
+
+# Updating a moving animation restarts it, so limit how often that is visible.
+MIN_UPDATE_SECONDS = {"Rowing Rhythm": 10}
 
 
 def rowing_effect_names() -> tuple[str, ...]:
@@ -102,13 +109,17 @@ def _rhythm(
     duration_ms = round(60_000 / rate / LED_COUNT)
     timeline = [
         TimelineFrame(duration_ms, NATIVE_FRAME_ID, 0, gain, gain, gain)
-        for gain in map(breathing_gain, range(LED_COUNT))
+        for gain in map(_rhythm_gain, range(LED_COUNT))
     ]
     return (
         pixel_frame_command(NATIVE_FRAME_ID, [color] * LED_COUNT),
         *timeline_commands(RHYTHM_ANIMATION_ID, timeline),
         start_frame_command(RHYTHM_ANIMATION_ID),
     )
+
+
+def _rhythm_gain(index: int) -> int:
+    return MIN_RHYTHM_GAIN + breathing_gain(index) * (255 - MIN_RHYTHM_GAIN) // 255
 
 
 ROWING_EFFECT_BUILDERS: dict[str, RowingEffectBuilder] = {
@@ -120,10 +131,7 @@ ROWING_EFFECT_BUILDERS: dict[str, RowingEffectBuilder] = {
 
 def _static_frame(pixels: list[Color], brightness: int) -> tuple[bytes, ...]:
     scaled = [scaled_color(pixel, brightness) for pixel in pixels]
-    return (
-        pixel_frame_command(NATIVE_FRAME_ID, scaled),
-        start_frame_command(NATIVE_FRAME_ID),
-    )
+    return still_image_commands(STILL_ANIMATION_ID, NATIVE_FRAME_ID, scaled)
 
 
 def _fraction(value: float) -> float:

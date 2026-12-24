@@ -141,6 +141,11 @@ class SmartRowSession:
         self._command_queue.put_nowait(SMARTROW_START_SESSION_COMMAND)
 
     @property
+    def connected(self) -> bool:
+        """Return whether the SmartRow is connected, rowing or not."""
+        return self._connected
+
+    @property
     def rowing_data(self) -> RowingData:
         """Return the telemetry for live effects; inactive when not rowing."""
         if (

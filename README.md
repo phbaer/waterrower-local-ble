@@ -58,8 +58,8 @@ not yet been mapped to a visible reference point on the ring, so install a
 single red pixel test frame to establish the orientation for your device.
 
 The integration uses an independently implemented wire encoder. The observed
-format is: `0x02` uploads a 52-pixel frame (G/R/B wire order), followed by
-`0x03` to select and display that frame. The native timeline commands used by
+format is: `0x02` uploads a 52-pixel frame (G/R/B wire order), a timeline
+refers to that frame, and `0x03` starts the timeline. The native timeline commands used by
 the effects are documented with their evidence level in the
 [protocol reference](okf/protocol.md). The timeline remains experimental until
 confirmed against a physical LightRing by this project.
@@ -78,9 +78,13 @@ The ring glows dim blue until you row and after 10 seconds without a stroke.
 Brightness applies to all three; choosing a colour ends the effect. The pulse
 matches your stroke rate but is not aligned with the start of each stroke.
 
-These effects need Home Assistant to keep running. While you row, they hold a
-Bluetooth connection to the ring in addition to the SmartRow's own, so a proxy
-needs two free connection slots.
+Power and force are only known once a stroke is complete, so the display follows
+by about one stroke. `Rowing Rhythm` changes its tempo and colour at most every
+10 seconds, because each change restarts the pulse.
+
+These effects need Home Assistant to keep running. While the SmartRow is
+connected, they hold a second Bluetooth connection to the ring, so a proxy needs
+two free connection slots.
 
 To change the power that counts as full scale (50 to 1000 W), open the
 LightRing's **Configure** dialog under **Settings → Devices & services →

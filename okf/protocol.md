@@ -45,14 +45,18 @@ zeroes.
 [0x02, slot_low, slot_high, G0, R0, B0, ... G51, R51, B51]
 ```
 
-The resulting frame is 159 bytes. Command `0x03` selects and displays an
-uploaded slot:
+The resulting frame is 159 bytes. Command `0x03` starts an animation slot:
 
 ```text
 [0x03, slot, mode_flag, duration_low, duration_high]
 ```
 
-The integration uses slot 0, `mode_flag = 0`, and a duration of zero. The
+**Observed** on the maintainer's ring (2026-12-24): effects sent as a frame plus
+`0x03` for slot 0, without a timeline, displayed nothing, while an effect with a
+timeline played. **Hypothesis**: `0x03` only starts timelines. Static frames are
+therefore sent with a constant timeline; this still needs confirmation.
+
+The integration uses frame slot 0, `mode_flag = 0`, and a duration of zero. The
 frame encoder and its boundary checks are unit-tested in
 `tests/test_protocol.py`.
 
@@ -77,9 +81,10 @@ uploaded RGB frames and a timed timeline, rather than continually receiving
 new RGB frames. The `0x03` command also receives a mode flag and a duration;
 its exact loop/start semantics remain unconfirmed.
 
-The command layout is unit-tested, but its behavior has not yet been confirmed
-on a physical LightRing from this integration. Treat this as experimental;
-select a static RGB colour to replace the effect if it behaves unexpectedly.
+The command layout is unit-tested, and `Rowing Rhythm` has been seen playing on a
+physical LightRing (2026-12-24); exact timing and gains are not yet confirmed.
+Treat this as experimental; select a static RGB colour to replace the effect if
+it behaves unexpectedly.
 
 # Physical order
 

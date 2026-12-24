@@ -38,6 +38,17 @@ class RowingEffectTest(unittest.TestCase):
                         self.assertEqual(len(commands[0]), 159)
                         self.assertEqual(commands[-1][0], 0x03)
 
+    def test_everything_is_shown_through_a_timeline(self) -> None:
+        """A physical ring shows nothing when started without a timeline."""
+        for name in effects.rowing_effect_names():
+            for data in (RowingData(), RowingData(True, 120, 24, CURVE)):
+                with self.subTest(name=name, active=data.active):
+                    commands = effects.build_rowing_effect(name, data, 255)
+                    self.assertEqual([c[0] for c in commands], [0x02, 0x05, 0x0D, 0x03])
+                    animation_id = commands[3][1]
+                    self.assertGreater(animation_id, 0)
+                    self.assertEqual({commands[1][-1], commands[2][-1]}, {animation_id})
+
     def test_idle_display_is_shared_and_dim(self) -> None:
         shown = {effects.build_rowing_effect(n, RowingData(), 255) for n in effects.rowing_effect_names()}
         self.assertEqual(len(shown), 1)
