@@ -5,9 +5,10 @@ Project and vendor-neutral AI-agent documentation is available as an
 
 ## Development
 
-This project is managed with [uv](https://docs.astral.sh/uv/) and pins the
-current stable Python minor release, 3.14, in `.python-version`. uv downloads
-the current compatible 3.14 patch release when it is not already available.
+This project is managed with [uv](https://docs.astral.sh/uv/). Development uses
+the Python minor release pinned in `.python-version` (3.15); Python 3.14, which
+Home Assistant runs on, is also supported and tested in CI. uv downloads a
+matching interpreter when it is not already available.
 
 ```sh
 uv sync
