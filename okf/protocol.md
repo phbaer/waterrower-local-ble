@@ -52,9 +52,9 @@ The resulting frame is 159 bytes. Command `0x03` starts an animation slot:
 ```
 
 **Observed** on the maintainer's ring (2026-12-24): effects sent as a frame plus
-`0x03` for slot 0, without a timeline, displayed nothing, while an effect with a
-timeline played. **Hypothesis**: `0x03` only starts timelines. Static frames are
-therefore sent with a constant timeline; this still needs confirmation.
+`0x03` for slot 0, without a timeline, displayed nothing. The same frames sent with
+a constant timeline were displayed. **Hypothesis**: `0x03` only starts timelines,
+so static frames are sent that way.
 
 The integration uses frame slot 0, `mode_flag = 0`, and a duration of zero. The
 frame encoder and its boundary checks are unit-tested in

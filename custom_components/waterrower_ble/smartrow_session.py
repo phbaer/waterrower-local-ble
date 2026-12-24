@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
 import logging
 from typing import Any
@@ -35,7 +36,7 @@ from .const import (
     SMARTROW_START_SESSION_COMMAND,
     SMARTROW_TELEMETRY_CHARACTERISTIC_UUID,
 )
-from .rowing_effects import RowingData
+from .rowing_effects import CONSISTENCY_STROKES, RowingData
 from .smartrow_protocol import (
     ForceCurveAssembler,
     FrameAssembler,
@@ -84,6 +85,8 @@ class SmartRowSession:
         self.metrics: dict[str, float | int] = {}
         self.force_curve: list[int] = []
         self._last_stroke_at: float | None = None
+        # The latest stroke and the ones it is compared with.
+        self._peak_forces: deque[int] = deque(maxlen=CONSISTENCY_STROKES + 1)
         self._frames = FrameAssembler()
         self._curve = ForceCurveAssembler()
         self._command_queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -148,17 +151,16 @@ class SmartRowSession:
     @property
     def rowing_data(self) -> RowingData:
         """Return the telemetry for live effects; inactive when not rowing."""
-        if (
-            not self._connected
-            or self._last_stroke_at is None
-            or self._hass.loop.time() - self._last_stroke_at > STROKE_TIMEOUT_SECONDS
-        ):
+        if not self._connected or self._last_stroke_at is None:
+            return RowingData()
+        seconds_since_stroke = self._hass.loop.time() - self._last_stroke_at
+        if seconds_since_stroke > STROKE_TIMEOUT_SECONDS:
             return RowingData()
         return RowingData(
             active=True,
             power=self.metrics.get("power", 0),
-            stroke_rate=self.metrics.get("stroke_rate", 0),
-            force_curve=tuple(self.force_curve),
+            seconds_since_stroke=seconds_since_stroke,
+            peak_forces=tuple(self._peak_forces),
         )
 
     @callback
@@ -219,6 +221,7 @@ class SmartRowSession:
         self._command_queue = asyncio.Queue()
         self._keylock_response = None
         self._last_stroke_at = None
+        self._peak_forces.clear()
         self._initialised_event.clear()
 
     async def _async_send_heartbeats(self, client: BleakClientWithServiceCache) -> None:
@@ -323,6 +326,7 @@ class SmartRowSession:
         fragment = decode_curve_frame(text)
         if fragment is not None and (curve := self._curve.add(*fragment)) is not None:
             self.force_curve = curve
+            self._peak_forces.append(max(curve))
 
     def _queue_protocol_response(self, frame: str) -> None:
         """Continue the v3 telemetry handshake from complete text frames."""

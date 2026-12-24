@@ -28,7 +28,7 @@
           "full_scale_power": "Full-scale power"
         },
         "data_description": {
-          "full_scale_power": "Power at which Rowing Power fills the ring and Rowing Rhythm turns red."
+          "full_scale_power": "Power at which Rowing Power and Rowing Rhythm turn red. The other colour zones divide the range below it equally."
         }
       }
     }

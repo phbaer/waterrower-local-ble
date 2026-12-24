@@ -1,37 +1,35 @@
 """Dependency-free LightRing effects driven by live SmartRow telemetry.
 
-Each builder is a pure function from rowing data to protocol commands. Inputs
-are quantised so that the commands, and therefore BLE traffic, change only when
-the visible result changes noticeably.
+The ring shines through moving water, which blurs individual LEDs. Every effect
+therefore shows one colour on the whole ring and changes it in bold steps.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-import colorsys
 from dataclasses import dataclass
 
-from .effects import NATIVE_FRAME_ID, STILL_ANIMATION_ID, breathing_gain, scaled_color
-from .protocol import (
-    LED_COUNT,
-    TimelineFrame,
-    pixel_frame_command,
-    start_frame_command,
-    still_image_commands,
-    timeline_commands,
-)
+from .effects import scaled_color
 
 Color = tuple[int, int, int]
 
-DEFAULT_FULL_SCALE_POWER_WATTS = 250
-POWER_BAND_WATTS = 25
-# Pulsing to fully dark looks like flicker.
-MIN_RHYTHM_GAIN = 64
-STROKE_RATE_STEP = 2
-MIN_STROKE_RATE = 10
-MAX_STROKE_RATE = 60
-RHYTHM_ANIMATION_ID = 6
-IDLE_COLOR: Color = (0, 8, 24)
+BLUE: Color = (0, 0, 255)
+CYAN: Color = (0, 255, 255)
+GREEN: Color = (0, 255, 0)
+YELLOW: Color = (255, 160, 0)
+RED: Color = (255, 0, 0)
+IDLE_COLOR: Color = (0, 16, 48)
+
+DEFAULT_FULL_SCALE_POWER_WATTS = 200
+# Each zone below full scale covers an equal share; red starts at full scale.
+POWER_ZONES = (BLUE, CYAN, GREEN, YELLOW, RED)
+
+# Seconds since the stroke, and the brightness shown until then.
+BEAT_FADE = ((0.3, 1.0), (0.6, 0.45), (0.9, 0.2))
+BEAT_REST_LEVEL = 0.08
+
+CONSISTENCY_TOLERANCE = 0.1
+CONSISTENCY_STROKES = 5
 
 
 @dataclass(frozen=True)
@@ -40,15 +38,12 @@ class RowingData:
 
     active: bool = False
     power: float = 0
-    stroke_rate: float = 0
-    force_curve: tuple[int, ...] = ()
+    seconds_since_stroke: float = 0
+    # Peak force of recent strokes, oldest first.
+    peak_forces: tuple[int, ...] = ()
 
 
-RowingEffectBuilder = Callable[[RowingData, int, int], tuple[bytes, ...]]
-
-
-# Updating a moving animation restarts it, so limit how often that is visible.
-MIN_UPDATE_SECONDS = {"Rowing Rhythm": 10}
+RowingEffectBuilder = Callable[[RowingData, int], Color]
 
 
 def rowing_effect_names() -> tuple[str, ...]:
@@ -61,85 +56,50 @@ def build_rowing_effect(
     data: RowingData,
     brightness: int,
     full_scale_power: int = DEFAULT_FULL_SCALE_POWER_WATTS,
-) -> tuple[bytes, ...]:
-    """Return the commands that display the effect for the current data.
+) -> Color:
+    """Return the colour of the whole ring for the current data.
 
-    ``full_scale_power`` is the power in watts shown as a full, red scale.
+    ``full_scale_power`` is the power in watts at which the ring turns red.
     """
-    if not data.active:
-        return _static_frame([IDLE_COLOR] * LED_COUNT, brightness)
-    return ROWING_EFFECT_BUILDERS[name](data, brightness, full_scale_power)
-
-
-def _power_gauge(
-    data: RowingData, brightness: int, full_scale_power: int
-) -> tuple[bytes, ...]:
-    """Fill the ring in proportion to power, from blue through green to red."""
-    lit = round(_fraction(data.power / full_scale_power) * LED_COUNT)
-    return _static_frame(
-        [
-            _heat_color(index / (LED_COUNT - 1)) if index < lit else (0, 0, 0)
-            for index in range(LED_COUNT)
-        ],
-        brightness,
+    color = (
+        ROWING_EFFECT_BUILDERS[name](data, full_scale_power)
+        if data.active
+        else IDLE_COLOR
     )
+    return scaled_color(color, brightness)
 
 
-def _force_curve(data: RowingData, brightness: int, _: int) -> tuple[bytes, ...]:
-    """Draw the latest stroke's force profile once around the ring."""
-    points = data.force_curve
-    peak = max(points, default=0)
-    if peak <= 0:
-        return _static_frame([IDLE_COLOR] * LED_COUNT, brightness)
-    pixels = []
-    for index in range(LED_COUNT):
-        force = _fraction(points[index * len(points) // LED_COUNT] / peak)
-        pixels.append(scaled_color(_heat_color(force), round(force * 255)))
-    return _static_frame(pixels, brightness)
+def _power(data: RowingData, full_scale_power: int) -> Color:
+    """Show the power zone."""
+    zones_below_full_scale = len(POWER_ZONES) - 1
+    zone = int(max(data.power, 0) * zones_below_full_scale / full_scale_power)
+    return POWER_ZONES[min(zone, zones_below_full_scale)]
 
 
-def _rhythm(
-    data: RowingData, brightness: int, full_scale_power: int
-) -> tuple[bytes, ...]:
-    """Pulse once per stroke in a colour that follows power."""
-    rate = round(data.stroke_rate / STROKE_RATE_STEP) * STROKE_RATE_STEP
-    rate = min(max(rate, MIN_STROKE_RATE), MAX_STROKE_RATE)
-    band = round(data.power / POWER_BAND_WATTS) * POWER_BAND_WATTS
-    color = scaled_color(_heat_color(band / full_scale_power), brightness)
-    duration_ms = round(60_000 / rate / LED_COUNT)
-    timeline = [
-        TimelineFrame(duration_ms, NATIVE_FRAME_ID, 0, gain, gain, gain)
-        for gain in map(_rhythm_gain, range(LED_COUNT))
-    ]
-    return (
-        pixel_frame_command(NATIVE_FRAME_ID, [color] * LED_COUNT),
-        *timeline_commands(RHYTHM_ANIMATION_ID, timeline),
-        start_frame_command(RHYTHM_ANIMATION_ID),
+def _rhythm(data: RowingData, full_scale_power: int) -> Color:
+    """Flash the power zone on every stroke, then fade until the next one."""
+    level = next(
+        (level for until, level in BEAT_FADE if data.seconds_since_stroke < until),
+        BEAT_REST_LEVEL,
     )
+    return scaled_color(_power(data, full_scale_power), round(level * 255))
 
 
-def _rhythm_gain(index: int) -> int:
-    return MIN_RHYTHM_GAIN + breathing_gain(index) * (255 - MIN_RHYTHM_GAIN) // 255
+def _consistency(data: RowingData, _: int) -> Color:
+    """Compare the latest stroke's peak force with the strokes before it."""
+    if len(data.peak_forces) < 2:
+        return GREEN
+    *previous, latest = data.peak_forces
+    average = sum(previous) / len(previous)
+    if latest > average * (1 + CONSISTENCY_TOLERANCE):
+        return RED
+    if latest < average * (1 - CONSISTENCY_TOLERANCE):
+        return BLUE
+    return GREEN
 
 
 ROWING_EFFECT_BUILDERS: dict[str, RowingEffectBuilder] = {
-    "Rowing Power": _power_gauge,
-    "Rowing Force Curve": _force_curve,
+    "Rowing Power": _power,
     "Rowing Rhythm": _rhythm,
+    "Rowing Consistency": _consistency,
 }
-
-
-def _static_frame(pixels: list[Color], brightness: int) -> tuple[bytes, ...]:
-    scaled = [scaled_color(pixel, brightness) for pixel in pixels]
-    return still_image_commands(STILL_ANIMATION_ID, NATIVE_FRAME_ID, scaled)
-
-
-def _fraction(value: float) -> float:
-    return min(max(value, 0.0), 1.0)
-
-
-def _heat_color(intensity: float) -> Color:
-    """Map 0 through 1 to blue, cyan, green, yellow, and red."""
-    hue = (1 - _fraction(intensity)) * 2 / 3
-    red, green, blue = colorsys.hsv_to_rgb(hue, 1, 1)
-    return round(red * 255), round(green * 255), round(blue * 255)

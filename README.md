@@ -70,23 +70,24 @@ With a SmartRow configured, three more effects follow your workout:
 
 | Effect | Shows |
 | --- | --- |
-| `Rowing Power` | A gauge from blue to red; the full ring is 250 W by default |
-| `Rowing Force Curve` | The latest stroke's force profile, once around the ring |
-| `Rowing Rhythm` | A pulse at your stroke rate, coloured by power |
+| `Rowing Power` | Your power zone as one colour |
+| `Rowing Rhythm` | A flash in the power zone colour on every stroke, then a fade |
+| `Rowing Consistency` | The latest stroke's peak force against the previous five: green within 10 %, red stronger, blue weaker |
+
+The power zones are blue, cyan, green, yellow, and red. By default they start at
+0, 50, 100, 150, and 200 W. The whole ring always shows one colour, because
+moving water blurs individual LEDs.
 
 The ring glows dim blue until you row and after 10 seconds without a stroke.
-Brightness applies to all three; choosing a colour ends the effect. The pulse
-matches your stroke rate but is not aligned with the start of each stroke.
-
-Power and force are only known once a stroke is complete, so the display follows
-by about one stroke. `Rowing Rhythm` changes its tempo and colour at most every
-10 seconds, because each change restarts the pulse.
+Brightness applies to all three; choosing a colour ends the effect. Power and
+force are only known once a stroke is complete, so colours follow by about one
+stroke.
 
 These effects need Home Assistant to keep running. While the SmartRow is
 connected, they hold a second Bluetooth connection to the ring, so a proxy needs
 two free connection slots.
 
-To change the power that counts as full scale (50 to 1000 W), open the
+To change the power at which the ring turns red (50 to 1000 W), open the
 LightRing's **Configure** dialog under **Settings → Devices & services →
 WaterRower Local BLE**. A running effect picks up the change immediately.
 

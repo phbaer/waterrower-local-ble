@@ -10,7 +10,7 @@ import math
 from .protocol import LED_COUNT, TimelineFrame
 
 NATIVE_FRAME_ID = 0
-# Animation IDs 1 to 5 belong to the effects below, 6 to Rowing Rhythm.
+# Animation IDs 1 to 5 belong to the effects below.
 STILL_ANIMATION_ID = 7
 
 
