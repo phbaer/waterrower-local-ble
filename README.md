@@ -71,12 +71,13 @@ With a SmartRow configured, three more effects follow your workout:
 | Effect | Shows |
 | --- | --- |
 | `Rowing Power` | Your power zone as one colour |
-| `Rowing Rhythm` | A flash in the power zone colour on every stroke, then a fade |
+| `Rowing Rhythm` | A flash in the power zone colour on every stroke, timed ahead from your recent rhythm |
 | `Rowing Consistency` | The latest stroke's peak force against the previous five: green within 10 %, red stronger, blue weaker |
 
-The power zones are blue, cyan, green, yellow, and red. By default they start at
+The power zones are green, lime, yellow, orange, and red. By default they start at
 0, 50, 100, 150, and 200 W. The whole ring always shows one colour, because
-moving water blurs individual LEDs.
+moving water blurs individual LEDs. Except in `Rowing Rhythm`, it shimmers gently
+around that colour.
 
 The ring glows dim blue until you row and after 10 seconds without a stroke.
 Brightness applies to all three; choosing a colour ends the effect. Power and
@@ -87,9 +88,14 @@ These effects need Home Assistant to keep running. While the SmartRow is
 connected, they hold a second Bluetooth connection to the ring, so a proxy needs
 two free connection slots.
 
-To change the power at which the ring turns red (50 to 1000 W), open the
-LightRing's **Configure** dialog under **Settings → Devices & services →
-WaterRower Local BLE**. A running effect picks up the change immediately.
+The LightRing's **Configure** dialog under **Settings → Devices & services →
+WaterRower Local BLE** has two options. A running effect picks up changes
+immediately.
+
+* **Full-scale power** (50 to 1000 W): where the ring turns red.
+* **Rhythm lead time** (0 to 2 s, default 0.6 s): the SmartRow reports a stroke
+  only after it happened, so `Rowing Rhythm` predicts the next one. Increase the
+  lead if the flash comes too late, decrease it if it comes too early.
 
 ### Adding an effect
 

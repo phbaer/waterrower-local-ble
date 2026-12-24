@@ -30,6 +30,7 @@ from .const import (
     CONF_ADDRESS,
     CONF_DEVICE_TYPE,
     CONF_FULL_SCALE_POWER,
+    CONF_RHYTHM_LEAD,
     CONTROL_CHARACTERISTIC_UUID,
     DEVICE_NAME,
     DEVICE_TYPE_SMARTROW,
@@ -47,7 +48,9 @@ from .protocol import (
 )
 from .rowing_effects import (
     DEFAULT_FULL_SCALE_POWER_WATTS,
+    DEFAULT_RHYTHM_LEAD_SECONDS,
     RowingData,
+    RowingSettings,
     build_rowing_effect,
     rowing_effect_names,
 )
@@ -55,7 +58,7 @@ from .smartrow_session import SmartRowSession
 
 _LOGGER = logging.getLogger(__name__)
 
-ROWING_REFRESH_SECONDS = 0.1
+ROWING_REFRESH_SECONDS = 0.05
 ROWING_RETRY_SECONDS = 10
 # Frees the ring and its Bluetooth proxy slot once the SmartRow is gone.
 ROWING_IDLE_DISCONNECT_SECONDS = 15
@@ -70,6 +73,14 @@ async def async_setup_entry(
     entity = WaterRowerLightRing(hass, entry)
     entry.runtime_data = entity
     async_add_entities([entity])
+
+
+def _changed(
+    commands: tuple[bytes, ...], sent: tuple[bytes, ...] | None
+) -> tuple[bytes, ...]:
+    """Drop uploads the ring already holds; always keep the final command."""
+    *uploads, final = commands
+    return (*(upload for upload in uploads if upload not in (sent or ())), final)
 
 
 class WaterRowerLightRing(LightEntity):
@@ -175,19 +186,16 @@ class WaterRowerLightRing(LightEntity):
                 return entry.runtime_data
         return None
 
-    def _build_rowing_command(
+    def _build_rowing_commands(
         self, effect: str, data: RowingData, brightness: int
-    ) -> bytes:
-        """Build an effect; reading the option here applies changes live."""
-        color = build_rowing_effect(
-            effect,
-            data,
-            brightness,
-            self._entry.options.get(
-                CONF_FULL_SCALE_POWER, DEFAULT_FULL_SCALE_POWER_WATTS
-            ),
+    ) -> tuple[bytes, ...]:
+        """Build an effect; reading the options here applies changes live."""
+        options = self._entry.options
+        settings = RowingSettings(
+            options.get(CONF_FULL_SCALE_POWER, DEFAULT_FULL_SCALE_POWER_WATTS),
+            options.get(CONF_RHYTHM_LEAD, DEFAULT_RHYTHM_LEAD_SECONDS),
         )
-        return solid_color_command(*color)
+        return build_rowing_effect(effect, data, brightness, settings)
 
     async def _async_start_rowing_effect(self, effect: str, brightness: int) -> None:
         """Show a live effect now and keep it updated in the background."""
@@ -195,10 +203,10 @@ class WaterRowerLightRing(LightEntity):
         if session is None:
             raise HomeAssistantError(f"The {effect} effect needs a configured SmartRow")
         await self._async_stop_rowing_effect()
-        command = self._build_rowing_command(effect, session.rowing_data, brightness)
-        await self._async_write_commands(command)
+        commands = self._build_rowing_commands(effect, session.rowing_data, brightness)
+        await self._async_write_commands(*commands)
         self._rowing_task = self._hass.async_create_background_task(
-            self._async_run_rowing_effect(effect, brightness, command),
+            self._async_run_rowing_effect(effect, brightness, commands),
             "LightRing rowing effect",
         )
 
@@ -214,7 +222,7 @@ class WaterRowerLightRing(LightEntity):
         self.async_write_ha_state()
 
     async def _async_run_rowing_effect(
-        self, effect: str, brightness: int, sent: bytes | None
+        self, effect: str, brightness: int, sent: tuple[bytes, ...] | None
     ) -> None:
         """Send the effect whenever its appearance changes, until cancelled."""
         client: BleakClientWithServiceCache | None = None
@@ -225,7 +233,7 @@ class WaterRowerLightRing(LightEntity):
                 # Looked up every time because the SmartRow entry may reload.
                 session = self._get_smartrow_session()
                 data = session.rowing_data if session else RowingData()
-                command = self._build_rowing_command(effect, data, brightness)
+                commands = self._build_rowing_commands(effect, data, brightness)
                 now = self._hass.loop.time()
                 # Stay connected between strokes and before the first one, so
                 # that updates are not delayed by connecting.
@@ -233,11 +241,11 @@ class WaterRowerLightRing(LightEntity):
                 try:
                     if client is not None and not client.is_connected:
                         client = None
-                    if client is None and (command != sent or keep_connected):
+                    if client is None and (commands != sent or keep_connected):
                         client = await self._async_connect()
-                    if command != sent:
-                        await self._async_write_to(client, (command,))
-                        sent = command
+                    if commands != sent:
+                        await self._async_write_to(client, _changed(commands, sent))
+                        sent = commands
                         last_write = now
                     elif (
                         client is not None

@@ -6,6 +6,7 @@ DOMAIN: Final = "waterrower_ble"
 CONF_ADDRESS: Final = "address"
 CONF_DEVICE_TYPE: Final = "device_type"
 CONF_FULL_SCALE_POWER: Final = "full_scale_power"
+CONF_RHYTHM_LEAD: Final = "rhythm_lead"
 
 LOCAL_NAME: Final = "LightRing BF"
 DEVICE_NAME: Final = "WaterRower LightRing"

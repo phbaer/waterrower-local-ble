@@ -8,7 +8,7 @@ from homeassistant import config_entries
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
-from homeassistant.const import UnitOfPower
+from homeassistant.const import UnitOfPower, UnitOfTime
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
     NumberSelector,
@@ -21,6 +21,7 @@ from .const import (
     CONF_ADDRESS,
     CONF_DEVICE_TYPE,
     CONF_FULL_SCALE_POWER,
+    CONF_RHYTHM_LEAD,
     DEVICE_NAME,
     DEVICE_TYPE_LIGHTRING,
     DEVICE_TYPE_SMARTROW,
@@ -29,10 +30,14 @@ from .const import (
     SMARTROW_DEVICE_NAME,
     SMARTROW_LOCAL_NAME,
 )
-from .rowing_effects import DEFAULT_FULL_SCALE_POWER_WATTS
+from .rowing_effects import (
+    DEFAULT_FULL_SCALE_POWER_WATTS,
+    DEFAULT_RHYTHM_LEAD_SECONDS,
+)
 
 MIN_FULL_SCALE_POWER_WATTS = 50
 MAX_FULL_SCALE_POWER_WATTS = 1000
+MAX_RHYTHM_LEAD_SECONDS = 2
 
 DEVICE_TYPES = {
     LOCAL_NAME: (DEVICE_TYPE_LIGHTRING, DEVICE_NAME),
@@ -186,9 +191,7 @@ class LightRingOptionsFlow(OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(data=user_input)
 
-        current = self.config_entry.options.get(
-            CONF_FULL_SCALE_POWER, DEFAULT_FULL_SCALE_POWER_WATTS
-        )
+        options = self.config_entry.options
         watts = NumberSelector(
             NumberSelectorConfig(
                 min=MIN_FULL_SCALE_POWER_WATTS,
@@ -198,13 +201,31 @@ class LightRingOptionsFlow(OptionsFlow):
                 mode=NumberSelectorMode.BOX,
             )
         )
+        seconds = NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=MAX_RHYTHM_LEAD_SECONDS,
+                step=0.1,
+                unit_of_measurement=UnitOfTime.SECONDS,
+                mode=NumberSelectorMode.SLIDER,
+            )
+        )
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_FULL_SCALE_POWER, default=current): vol.All(
-                        watts, vol.Coerce(int)
-                    )
+                    vol.Required(
+                        CONF_FULL_SCALE_POWER,
+                        default=options.get(
+                            CONF_FULL_SCALE_POWER, DEFAULT_FULL_SCALE_POWER_WATTS
+                        ),
+                    ): vol.All(watts, vol.Coerce(int)),
+                    vol.Required(
+                        CONF_RHYTHM_LEAD,
+                        default=options.get(
+                            CONF_RHYTHM_LEAD, DEFAULT_RHYTHM_LEAD_SECONDS
+                        ),
+                    ): seconds,
                 }
             ),
         )

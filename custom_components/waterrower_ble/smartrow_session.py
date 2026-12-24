@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 import logging
+from statistics import median
 from typing import Any
 
 from bleak.backends.device import BLEDevice
@@ -85,6 +86,7 @@ class SmartRowSession:
         self.metrics: dict[str, float | int] = {}
         self.force_curve: list[int] = []
         self._last_stroke_at: float | None = None
+        self._stroke_intervals: deque[float] = deque(maxlen=3)
         # The latest stroke and the ones it is compared with.
         self._peak_forces: deque[int] = deque(maxlen=CONSISTENCY_STROKES + 1)
         self._frames = FrameAssembler()
@@ -160,6 +162,9 @@ class SmartRowSession:
             active=True,
             power=self.metrics.get("power", 0),
             seconds_since_stroke=seconds_since_stroke,
+            stroke_interval=(
+                median(self._stroke_intervals) if self._stroke_intervals else None
+            ),
             peak_forces=tuple(self._peak_forces),
         )
 
@@ -221,6 +226,7 @@ class SmartRowSession:
         self._command_queue = asyncio.Queue()
         self._keylock_response = None
         self._last_stroke_at = None
+        self._stroke_intervals.clear()
         self._peak_forces.clear()
         self._initialised_event.clear()
 
@@ -320,13 +326,26 @@ class SmartRowSession:
         self._queue_protocol_response(text)
         if (metrics := decode_frame(text)) is not None:
             strokes = metrics.get("stroke_count", 0)
-            if strokes > 0 and strokes != self.metrics.get("stroke_count"):
-                self._last_stroke_at = self._hass.loop.time()
+            previous_strokes = self.metrics.get("stroke_count", 0)
+            if strokes > 0 and strokes != previous_strokes:
+                self._record_stroke(strokes - previous_strokes)
             self.metrics.update(metrics)
         fragment = decode_curve_frame(text)
         if fragment is not None and (curve := self._curve.add(*fragment)) is not None:
             self.force_curve = curve
             self._peak_forces.append(max(curve))
+
+    def _record_stroke(self, new_strokes: int) -> None:
+        """Track when strokes complete and how far apart they are."""
+        now = self._hass.loop.time()
+        if self._last_stroke_at is not None:
+            elapsed = now - self._last_stroke_at
+            if new_strokes < 0 or elapsed > STROKE_TIMEOUT_SECONDS:
+                # A reset or a pause says nothing about the rhythm.
+                self._stroke_intervals.clear()
+            else:
+                self._stroke_intervals.append(elapsed / new_strokes)
+        self._last_stroke_at = now
 
     def _queue_protocol_response(self, frame: str) -> None:
         """Continue the v3 telemetry handshake from complete text frames."""

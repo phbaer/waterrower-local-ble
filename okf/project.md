@@ -74,10 +74,10 @@ BLE connection open while animating. Adding an effect requires only a frame and
 timeline definition with a unique animation ID.
 
 Rowing effects are the exception: the light entity reads the SmartRow session
-ten times a second and writes to the ring only when the resulting colour changes.
+20 times a second and writes to the ring only when the resulting colour changes.
 It holds the connection while the SmartRow is connected and releases it after
 that, when the effect is replaced, or when the entity is removed. The
-full-scale power is an option of the LightRing config entry and applies live.
+full-scale power and rhythm lead time are options of the LightRing config entry and apply live.
 
 The `waterrower_ble.set_pixels` service takes a Bluetooth address and up
 to 52 RGB triplets. Entries are sent in physical ring order; missing entries are
