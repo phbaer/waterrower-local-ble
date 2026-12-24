@@ -1,7 +1,7 @@
 {
   "domain": "waterrower_ble",
   "name": "WaterRower Local BLE",
-  "version": "0.2.23",
+  "version": "0.4.0",
   "documentation": "https://github.com/phbaer/waterrower-local-ble",
   "issue_tracker": "https://github.com/phbaer/waterrower-local-ble/issues",
   "config_flow": true,

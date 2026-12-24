@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import colorsys
 from dataclasses import dataclass
 import math
-from typing import Callable
 
 from .protocol import LED_COUNT, TimelineFrame
 
@@ -34,10 +34,9 @@ def build_effect(
 ) -> NativeEffect:
     """Build a named native effect, validating caller-controlled colour values."""
     _validate_color(rgb_color, brightness)
-    try:
-        return EFFECT_BUILDERS[name](rgb_color, brightness)
-    except KeyError as err:
-        raise ValueError(f"Unsupported LightRing effect: {name}") from err
+    if name not in EFFECT_BUILDERS:
+        raise ValueError(f"Unsupported LightRing effect: {name}")
+    return EFFECT_BUILDERS[name](rgb_color, brightness)
 
 
 def _rainbow(_: tuple[int, int, int], __: int) -> NativeEffect:
@@ -49,21 +48,21 @@ def _rainbow(_: tuple[int, int, int], __: int) -> NativeEffect:
 
 
 def _chase(rgb_color: tuple[int, int, int], brightness: int) -> NativeEffect:
-    color = _scaled_color(rgb_color, brightness)
+    color = scaled_color(rgb_color, brightness)
     pixels = tuple(color if index < 3 else (0, 0, 0) for index in range(LED_COUNT))
     return NativeEffect(2, pixels, _rotation_timeline(40))
 
 
 def _breathe(rgb_color: tuple[int, int, int], brightness: int) -> NativeEffect:
-    color = _scaled_color(rgb_color, brightness)
+    color = scaled_color(rgb_color, brightness)
     timeline = tuple(
         TimelineFrame(
             duration_ms=40,
             frame_index=NATIVE_FRAME_ID,
             rotation_offset=0,
-            red_gain=_breathing_gain(index),
-            green_gain=_breathing_gain(index),
-            blue_gain=_breathing_gain(index),
+            red_gain=breathing_gain(index),
+            green_gain=breathing_gain(index),
+            blue_gain=breathing_gain(index),
         )
         for index in range(LED_COUNT)
     )
@@ -137,12 +136,13 @@ def _rotation_timeline(duration_ms: int) -> tuple[TimelineFrame, ...]:
     )
 
 
-def _scaled_color(rgb_color: tuple[int, int, int], brightness: int) -> tuple[int, int, int]:
+def scaled_color(rgb_color: tuple[int, int, int], brightness: int) -> tuple[int, int, int]:
     """Apply Home Assistant's 0--255 brightness to an RGB colour."""
     return tuple(component * brightness // 255 for component in rgb_color)
 
 
-def _breathing_gain(index: int) -> int:
+def breathing_gain(index: int) -> int:
+    """Return the channel gain for one step of a full pulse."""
     phase = 2 * math.pi * index / LED_COUNT - math.pi / 2
     return round((math.sin(phase) + 1) * 127.5)
 

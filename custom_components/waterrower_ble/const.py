@@ -5,13 +5,13 @@ from typing import Final
 DOMAIN: Final = "waterrower_ble"
 CONF_ADDRESS: Final = "address"
 CONF_DEVICE_TYPE: Final = "device_type"
+CONF_FULL_SCALE_POWER: Final = "full_scale_power"
 
 LOCAL_NAME: Final = "LightRing BF"
 DEVICE_NAME: Final = "WaterRower LightRing"
 MANUFACTURER: Final = "WaterRower"
 MODEL: Final = "LightRing Bluetooth"
 
-SERVICE_UUID: Final = "e54b1234-67f5-479e-8711-b3b99198ce6c"
 CONTROL_CHARACTERISTIC_UUID: Final = "e54b0003-67f5-479e-8711-b3b99198ce6c"
 
 DEVICE_TYPE_LIGHTRING: Final = "lightring"
@@ -28,12 +28,6 @@ SMARTROW_START_SESSION_COMMAND: Final = b"\rV@\r"
 SMARTROW_CONFIG_REQUEST_COMMAND: Final = b"*"
 SMARTROW_REMOTE_REQUEST_COMMAND: Final = b"\rREMOTE>\r"
 SMARTROW_KEYLOCK_REQUEST_COMMAND: Final = b"#"
-
-# Proprietary command byte for displaying one solid RGB colour.
-COMMAND_SOLID_COLOR: Final = 0x00
-COMMAND_PIXEL_FRAME: Final = 0x02
-COMMAND_START_FRAME: Final = 0x03
-LED_COUNT: Final = 52
 
 SERVICE_SET_PIXELS: Final = "set_pixels"
 ATTR_ADDRESS: Final = "address"

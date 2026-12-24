@@ -12,11 +12,25 @@
     },
     "abort": {
       "not_supported": "This is not a supported WaterRower device.",
-      "already_configured": "This WaterRower device is already configured."
+      "already_configured": "This WaterRower device is already configured.",
+      "already_in_progress": "Setup of this WaterRower device is already in progress."
     },
     "error": {
       "no_devices": "No reachable LightRing or SmartRow was found. Ensure it is powered on and a connectable Bluetooth adapter or proxy is in range.",
       "device_not_found": "The selected WaterRower device is no longer reachable. Scan again and select it."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "LightRing options",
+        "data": {
+          "full_scale_power": "Full-scale power"
+        },
+        "data_description": {
+          "full_scale_power": "Power at which Rowing Power fills the ring and Rowing Rhythm turns red."
+        }
+      }
     }
   }
 }

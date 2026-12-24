@@ -22,7 +22,7 @@ This repository is a HACS custom integration. Add it as a custom repository of
 type **Integration**, then install **WaterRower Local BLE** and restart Home
 Assistant. Each `LightRing BF` discovered through Home Assistant's Bluetooth
 integration (including ESPHome Bluetooth proxies) is offered for setup and
-creates one RGB light entity.
+creates one RGB light entity. Home Assistant 2026.6 or newer is required.
 
 To add a ring manually, choose **Add Integration**, select **WaterRower
 LightRing**, then choose a currently reachable `LightRing BF`. The flow requests
@@ -45,7 +45,7 @@ light's current RGB colour and brightness. It also exposes the
 ```yaml
 action: waterrower_ble.set_pixels
 data:
-  address: "D7:FC:EB:0B:B5:BF"
+  address: "AA:BB:CC:DD:EE:FF"
   pixels:
     - [255, 0, 0]
     - [0, 255, 0]
@@ -64,6 +64,28 @@ the effects are documented with their evidence level in the
 [protocol reference](okf/protocol.md). The timeline remains experimental until
 confirmed against a physical LightRing by this project.
 
+### Rowing effects
+
+With a SmartRow configured, three more effects follow your workout:
+
+| Effect | Shows |
+| --- | --- |
+| `Rowing Power` | A gauge from blue to red; the full ring is 250 W by default |
+| `Rowing Force Curve` | The latest stroke's force profile, once around the ring |
+| `Rowing Rhythm` | A pulse at your stroke rate, coloured by power |
+
+The ring glows dim blue until you row and after 10 seconds without a stroke.
+Brightness applies to all three; choosing a colour ends the effect. The pulse
+matches your stroke rate but is not aligned with the start of each stroke.
+
+These effects need Home Assistant to keep running. While you row, they hold a
+Bluetooth connection to the ring in addition to the SmartRow's own, so a proxy
+needs two free connection slots.
+
+To change the power that counts as full scale (50 to 1000 W), open the
+LightRing's **Configure** dialog under **Settings → Devices & services →
+WaterRower Local BLE**. A running effect picks up the change immediately.
+
 ### Adding an effect
 
 Native effect definitions live in
@@ -71,7 +93,8 @@ Native effect definitions live in
 Assistant and BLE transport. Add a builder returning one 52-pixel frame and 52
 `TimelineFrame` records, assign it a unique animation ID, and register it in
 `EFFECT_BUILDERS`. The registry is unit-tested so every definition remains
-within the device's byte and frame limits.
+within the device's byte and frame limits. Effects driven by SmartRow data are
+registered in `ROWING_EFFECT_BUILDERS` in `rowing_effects.py` instead.
 
 ### SmartRow
 
@@ -109,7 +132,7 @@ series:
 ### Release artifact
 
 Both GitHub Actions and Forgejo Actions run the unit tests and create
-`waterrower_local_ble.zip` is an optional local/CI archive. HACS installs the
+`waterrower_local_ble.zip`, an optional local/CI archive. HACS installs the
 tagged repository source directly; the archive contains the required
 `custom_components/waterrower_ble/` path and is uploaded as the
 `waterrower-local-ble-hacs` workflow artifact.

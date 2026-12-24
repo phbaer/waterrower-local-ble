@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
+from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
@@ -27,16 +28,36 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     CONF_ADDRESS,
+    CONF_DEVICE_TYPE,
+    CONF_FULL_SCALE_POWER,
     CONTROL_CHARACTERISTIC_UUID,
     DEVICE_NAME,
+    DEVICE_TYPE_SMARTROW,
     DOMAIN,
     MANUFACTURER,
     MODEL,
 )
-from .effects import NATIVE_FRAME_ID, build_effect, effect_names
-from .protocol import pixel_frame_command, solid_color_command, start_frame_command, timeline_commands
+from .effects import NATIVE_FRAME_ID, build_effect, effect_names, scaled_color
+from .protocol import (
+    pixel_frame_command,
+    solid_color_command,
+    start_frame_command,
+    timeline_commands,
+)
+from .rowing_effects import (
+    DEFAULT_FULL_SCALE_POWER_WATTS,
+    RowingData,
+    build_rowing_effect,
+    rowing_effect_names,
+)
+from .smartrow_session import SmartRowSession
 
 _LOGGER = logging.getLogger(__name__)
+
+ROWING_REFRESH_SECONDS = 0.5
+ROWING_RETRY_SECONDS = 10
+# Frees the ring and its Bluetooth proxy slot while nobody is rowing.
+ROWING_IDLE_DISCONNECT_SECONDS = 15
 
 
 async def async_setup_entry(
@@ -46,8 +67,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up LightRing entities."""
     entity = WaterRowerLightRing(hass, entry)
-    hass.data[DOMAIN][entry.entry_id] = entity
-    entry.async_on_unload(lambda: hass.data[DOMAIN].pop(entry.entry_id, None))
+    entry.runtime_data = entity
     async_add_entities([entity])
 
 
@@ -56,13 +76,15 @@ class WaterRowerLightRing(LightEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_should_poll = False
     _attr_supported_color_modes = {ColorMode.RGB}
     _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_effect_list = list(effect_names())
+    _attr_effect_list = [*effect_names(), *rowing_effect_names()]
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize the LightRing entity."""
         self._hass = hass
+        self._entry = entry
         self._address: str = entry.data[CONF_ADDRESS]
         self._attr_unique_id = self._address
         self._attr_device_info = DeviceInfo(
@@ -75,12 +97,14 @@ class WaterRowerLightRing(LightEntity):
         self._rgb_color: tuple[int, int, int] | None = None
         self._brightness: int | None = None
         self._effect = EFFECT_OFF
-        self._write_lock = asyncio.Lock()
+        # Serialises user commands, including starting and stopping live effects.
+        self._command_lock = asyncio.Lock()
+        self._rowing_task: asyncio.Task[None] | None = None
 
-    @property
-    def address(self) -> str:
-        """Return the Bluetooth address used by the config entry."""
-        return self._address
+    async def async_will_remove_from_hass(self) -> None:
+        """Release the ring when the entity is removed."""
+        async with self._command_lock:
+            await self._async_stop_rowing_effect()
 
     @property
     def effect(self) -> str:
@@ -108,38 +132,127 @@ class WaterRowerLightRing(LightEntity):
         return self._brightness
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on the LightRing, optionally setting its RGB colour."""
-        if (effect := kwargs.get(ATTR_EFFECT)) and effect != EFFECT_OFF:
-            await self.async_set_effect(effect)
-            return
+        """Turn on the LightRing with a solid colour or a device-side effect."""
         rgb_color = kwargs.get(ATTR_RGB_COLOR, self._rgb_color or (255, 255, 255))
         brightness = kwargs.get(
             ATTR_BRIGHTNESS,
             self._brightness if self._brightness is not None else 255,
         )
-        scaled_rgb = tuple(component * brightness // 255 for component in rgb_color)
-        await self._async_write_color(*scaled_rgb)
-        self._rgb_color = rgb_color
-        self._brightness = brightness
-        self._effect = EFFECT_OFF
-        self._is_on = True
-        self.async_write_ha_state()
+        # Dimming a live effect mid-workout must not replace it with a colour.
+        keep_effect = (
+            self._effect in rowing_effect_names() and ATTR_RGB_COLOR not in kwargs
+        )
+        effect = kwargs.get(ATTR_EFFECT, self._effect if keep_effect else EFFECT_OFF)
+        async with self._command_lock:
+            if effect in rowing_effect_names():
+                await self._async_start_rowing_effect(effect, brightness)
+            else:
+                await self._async_stop_rowing_effect()
+                if effect == EFFECT_OFF:
+                    await self._async_write_color(*scaled_color(rgb_color, brightness))
+                else:
+                    await self._async_write_effect(effect, rgb_color, brightness)
+            self._rgb_color = rgb_color
+            self._brightness = brightness
+            self._effect = effect
+            self._is_on = True
+            self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the LightRing."""
-        await self._async_write_color(0, 0, 0)
-        self._is_on = False
+        async with self._command_lock:
+            await self._async_stop_rowing_effect()
+            await self._async_write_color(0, 0, 0)
+            self._is_on = False
+            self._effect = EFFECT_OFF
+            self.async_write_ha_state()
+
+    def _get_smartrow_session(self) -> SmartRowSession | None:
+        """Return the loaded SmartRow session; setup allows only one."""
+        for entry in self._hass.config_entries.async_loaded_entries(DOMAIN):
+            if entry.data.get(CONF_DEVICE_TYPE) == DEVICE_TYPE_SMARTROW:
+                return entry.runtime_data
+        return None
+
+    def _build_rowing_commands(
+        self, effect: str, session: SmartRowSession | None, brightness: int
+    ) -> tuple[bytes, ...]:
+        """Build an effect; reading the option here applies changes live."""
+        return build_rowing_effect(
+            effect,
+            session.rowing_data if session else RowingData(),
+            brightness,
+            self._entry.options.get(
+                CONF_FULL_SCALE_POWER, DEFAULT_FULL_SCALE_POWER_WATTS
+            ),
+        )
+
+    async def _async_start_rowing_effect(self, effect: str, brightness: int) -> None:
+        """Show a live effect now and keep it updated in the background."""
+        session = self._get_smartrow_session()
+        if session is None:
+            raise HomeAssistantError(f"The {effect} effect needs a configured SmartRow")
+        await self._async_stop_rowing_effect()
+        commands = self._build_rowing_commands(effect, session, brightness)
+        await self._async_write_commands(*commands)
+        self._rowing_task = self._hass.async_create_background_task(
+            self._async_run_rowing_effect(effect, brightness, commands),
+            "LightRing rowing effect",
+        )
+
+    async def _async_stop_rowing_effect(self) -> None:
+        """Stop live updates and wait until their connection is released."""
+        if self._rowing_task is None:
+            return
+        self._rowing_task.cancel()
+        await asyncio.wait([self._rowing_task])
+        self._rowing_task = None
+        # Stay truthful if the command that replaces the effect fails.
         self._effect = EFFECT_OFF
         self.async_write_ha_state()
 
-    async def async_set_effect(self, effect: str) -> None:
+    async def _async_run_rowing_effect(
+        self, effect: str, brightness: int, sent: tuple[bytes, ...] | None
+    ) -> None:
+        """Send the effect whenever its appearance changes, until cancelled."""
+        client: BleakClientWithServiceCache | None = None
+        last_write = self._hass.loop.time()
+        try:
+            while True:
+                await asyncio.sleep(ROWING_REFRESH_SECONDS)
+                # Looked up every time because the SmartRow entry may reload.
+                session = self._get_smartrow_session()
+                commands = self._build_rowing_commands(effect, session, brightness)
+                now = self._hass.loop.time()
+                if commands == sent:
+                    if client and now - last_write > ROWING_IDLE_DISCONNECT_SECONDS:
+                        await self._async_disconnect(client)
+                        client = None
+                    continue
+                try:
+                    if client is None:
+                        client = await self._async_connect()
+                    await self._async_write_to(client, commands)
+                except (BleakError, TimeoutError, HomeAssistantError):
+                    _LOGGER.debug("Unable to update the rowing effect", exc_info=True)
+                    if client is not None:
+                        await self._async_disconnect(client)
+                        client = None
+                    sent = None
+                    await asyncio.sleep(ROWING_RETRY_SECONDS)
+                else:
+                    sent = commands
+                    last_write = now
+        finally:
+            if client is not None:
+                await self._async_disconnect(client)
+
+    async def _async_write_effect(
+        self, effect: str, rgb_color: tuple[int, int, int], brightness: int
+    ) -> None:
         """Build, upload, and start a registered device-side effect."""
         try:
-            native_effect = build_effect(
-                effect,
-                self._rgb_color or (255, 255, 255),
-                self._brightness if self._brightness is not None else 255,
-            )
+            native_effect = build_effect(effect, rgb_color, brightness)
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
         first_timeline, second_timeline = timeline_commands(
@@ -151,60 +264,63 @@ class WaterRowerLightRing(LightEntity):
             second_timeline,
             start_frame_command(native_effect.animation_id),
         )
-        self._effect = effect
-        self._is_on = True
-        self.async_write_ha_state()
 
     async def async_set_pixels(self, pixels: list[list[int]]) -> None:
         """Set up to 52 LEDs independently, in physical ring order."""
         try:
             rgb_pixels = [tuple(pixel) for pixel in pixels]
-            command = pixel_frame_command(0, rgb_pixels)
+            command = pixel_frame_command(NATIVE_FRAME_ID, rgb_pixels)
         except (TypeError, ValueError) as err:
             raise HomeAssistantError("pixels must contain at most 52 RGB triplets") from err
-        await self._async_write_commands(command, start_frame_command(0))
-        self._effect = EFFECT_OFF
-        self._is_on = any(any(pixel) for pixel in rgb_pixels)
-        self.async_write_ha_state()
+        async with self._command_lock:
+            await self._async_stop_rowing_effect()
+            await self._async_write_commands(command, start_frame_command(NATIVE_FRAME_ID))
+            self._effect = EFFECT_OFF
+            self._is_on = any(any(pixel) for pixel in rgb_pixels)
+            self.async_write_ha_state()
 
     async def _async_write_color(self, red: int, green: int, blue: int) -> None:
         """Connect through HA's nearest capable Bluetooth adapter and write a colour."""
         await self._async_write_commands(solid_color_command(red, green, blue))
 
     async def _async_write_commands(self, *commands: bytes) -> None:
-        """Write protocol commands atomically through a connectable HA adapter."""
+        """Write protocol commands over a short-lived connection."""
         try:
-            async with self._write_lock:
-                ble_device = self._get_ble_device()
-                client = await establish_connection(
-                    BleakClientWithServiceCache,
-                    ble_device,
-                    self._address,
-                    max_attempts=1,
-                )
-                try:
-                    for command in commands:
-                        await client.write_gatt_char(
-                            CONTROL_CHARACTERISTIC_UUID, command, response=True
-                        )
-                finally:
-                    await self._async_disconnect(client)
-        except BleakError as err:
-            _LOGGER.debug("Unable to write LightRing at %s", self._address, exc_info=True)
+            client = await self._async_connect()
+            try:
+                await self._async_write_to(client, commands)
+            finally:
+                await self._async_disconnect(client)
+        except (BleakError, TimeoutError) as err:
+            _LOGGER.debug("Unable to write to the LightRing", exc_info=True)
             raise HomeAssistantError(f"Unable to control {DEVICE_NAME}") from err
+
+    async def _async_connect(self) -> BleakClientWithServiceCache:
+        """Connect through HA's nearest connectable Bluetooth adapter."""
+        return await establish_connection(
+            BleakClientWithServiceCache,
+            self._get_ble_device(),
+            DEVICE_NAME,
+            max_attempts=1,
+        )
+
+    @staticmethod
+    async def _async_write_to(
+        client: BleakClientWithServiceCache, commands: tuple[bytes, ...]
+    ) -> None:
+        for command in commands:
+            await client.write_gatt_char(
+                CONTROL_CHARACTERISTIC_UUID, command, response=True
+            )
 
     async def _async_disconnect(self, client: BleakClientWithServiceCache) -> None:
         """Disconnect a client without hiding the result of a successful write."""
         try:
             await client.disconnect()
-        except BleakError:
-            _LOGGER.debug(
-                "Unable to cleanly disconnect LightRing at %s",
-                self._address,
-                exc_info=True,
-            )
+        except (BleakError, TimeoutError):
+            _LOGGER.debug("Unable to cleanly disconnect the LightRing", exc_info=True)
 
-    def _get_ble_device(self):
+    def _get_ble_device(self) -> BLEDevice:
         """Get a device routed through Home Assistant's Bluetooth infrastructure."""
         ble_device = bluetooth.async_ble_device_from_address(
             self._hass, self._address, connectable=True

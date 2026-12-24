@@ -4,19 +4,15 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT_PATH = ROOT / "custom_components" / "waterrower_ble"
-MANIFEST_PATH = COMPONENT_PATH / "manifest.json"
 
 
 def build_package(output_directory: Path) -> Path:
     """Create a ZIP whose root contains the custom_components directory."""
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    version = manifest["version"]
     output_directory.mkdir(parents=True, exist_ok=True)
     archive = output_directory / "waterrower_local_ble.zip"
 

@@ -54,7 +54,11 @@ adapter.
 | `custom_components/waterrower_ble/` | Home Assistant integration |
 | `custom_components/waterrower_ble/light.py` | RGB entity and BLE writes |
 | `custom_components/waterrower_ble/effects.py` | Dependency-free effect registry and frame/timeline builders |
+| `custom_components/waterrower_ble/rowing_effects.py` | Dependency-free effects built from SmartRow telemetry |
 | `custom_components/waterrower_ble/protocol.py` | Dependency-free command encoding |
+| `custom_components/waterrower_ble/smartrow_session.py` | SmartRow connection, handshake, and shared telemetry |
+| `custom_components/waterrower_ble/smartrow_protocol.py` | Dependency-free SmartRow frame decoding |
+| `custom_components/waterrower_ble/sensor.py`, `button.py` | SmartRow entities, thin views of the session |
 | `custom_components/waterrower_ble/services.yaml` | Per-LED service declaration |
 | `lightringctl` | Local standalone controller |
 | `scripts/package.py` | HACS ZIP builder |
@@ -68,6 +72,12 @@ effects list is supplied by the dependency-free `effects.py` registry. Effects
 are uploaded once and then render on the LightRing itself; they do not keep a
 BLE connection open while animating. Adding an effect requires only a frame and
 timeline definition with a unique animation ID.
+
+Rowing effects are the exception: the light entity reads the SmartRow session
+twice a second and writes to the ring only when the resulting commands change.
+It keeps the connection open between updates and releases it after 15 seconds
+without one, when the effect is replaced, or when the entity is removed. The
+full-scale power is an option of the LightRing config entry and applies live.
 
 The `waterrower_ble.set_pixels` service takes a Bluetooth address and up
 to 52 RGB triplets. Entries are sent in physical ring order; missing entries are
@@ -95,9 +105,10 @@ uv run python scripts/package.py --output dist
 The archive root must retain `custom_components/waterrower_ble/` and
 include `hacs.json`. The optional CI archive is named
 `waterrower_local_ble.zip`; HACS installs the tagged repository source
-directly. The project pins Python 3.14 in `.python-version` and
-declares the same supported range in `pyproject.toml`. GitHub Actions and
-Forgejo Actions run these same checks and upload the generated ZIP.
+directly. Development uses the Python pinned in `.python-version`;
+`pyproject.toml` declares the supported range, which includes the Python 3.14
+that Home Assistant runs on. GitHub Actions and Forgejo Actions run the tests
+on both versions and upload the generated ZIP.
 
 # Interoperability and provenance
 

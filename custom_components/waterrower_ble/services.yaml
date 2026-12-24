@@ -4,7 +4,7 @@ set_pixels:
   fields:
     address:
       required: true
-      example: "D7:FC:EB:0B:B5:BF"
+      example: "AA:BB:CC:DD:EE:FF"
       selector:
         text:
     pixels:
