@@ -116,6 +116,20 @@ split times, elapsed time, and a `Stroke force curve` entity. The latter holds
 the latest 24-point force profile in its `points` attribute; its state is the
 profile peak.
 
+SmartRow is only reachable while it is awake, and it accepts one connection at a
+time, so close other apps that use it. The integration reconnects by itself, and
+each new connection resets the workout on the SmartRow. If it does not connect:
+
+1. Pull the handle to wake the SmartRow, then press **Reconnect**. It drops any
+   existing connection, scans actively, and tries again right away.
+2. Look at the `Telemetry capture` sensor. Its state is `waiting` (not seen),
+   `connecting`, `listening` (connected), `receiving`, or `unavailable` (retrying
+   shortly). Its `last_error` attribute gives the reason for the last failure, and
+   `rssi` the signal strength when it last tried to connect.
+
+`BleakOutOfConnectionSlotsError` means that the Bluetooth proxy has no free
+connection; `no response` means that the SmartRow connected but stayed silent.
+
 For an app-like live chart, install **ApexCharts Card** from HACS →
 **Dashboards**. Then add this Lovelace card (replace the entity ID if HA
 assigned a suffix):

@@ -120,7 +120,7 @@ class SmartRowTelemetrySensor(SmartRowSensor):
 
     # These change with every packet and would bloat the recorder database.
     _unrecorded_attributes = frozenset(
-        {"last_packet", "last_text", "last_notification", "packet_count"}
+        {"last_packet", "last_text", "last_notification", "packet_count", "rssi"}
     )
 
     @property

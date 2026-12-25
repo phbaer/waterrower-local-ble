@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 import logging
+from math import inf
 from typing import Any
 
 from bleak.backends.device import BLEDevice
@@ -37,6 +38,13 @@ from .const import (
     SMARTROW_TELEMETRY_CHARACTERISTIC_UUID,
 )
 from .rowing_effects import CONSISTENCY_STROKES, RowingData
+from .smartrow_link import (
+    LinkMonitor,
+    has_unnamed_candidate,
+    is_fresh,
+    latest_advertisement,
+    retry_delay,
+)
 from .smartrow_protocol import (
     ForceCurveAssembler,
     FrameAssembler,
@@ -48,11 +56,19 @@ from .stroke_clock import StrokeClock
 
 _LOGGER = logging.getLogger(__name__)
 
-RECONNECT_DELAY_SECONDS = 10
-DEVICE_WAIT_SECONDS = 10
+DEVICE_POLL_SECONDS = 1
+# Try a device that Home Assistant still lists, but no longer hears, this often.
+STALE_RETRY_SECONDS = 60
+ACTIVE_SCAN_INTERVAL_SECONDS = 300
+CANDIDATE_SCAN_INTERVAL_SECONDS = 30
 ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 3
+ACKNOWLEDGEMENT_ATTEMPTS = 3
 # Rowing counts as paused when no stroke completes within this time.
 STROKE_TIMEOUT_SECONDS = 10
+
+
+class SmartRowLinkLost(BleakError):
+    """A connection that ended or never became usable; the text says why."""
 
 
 def smartrow_device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -72,16 +88,16 @@ class SmartRowSession:
     disabling one entity does not stop telemetry for the others.
     """
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
-        # SmartRow may rotate its address; this tracks the current one.
-        self._address: str = entry.data[CONF_ADDRESS]
         self.status = "waiting"
         self.diagnostics: dict[str, Any] = {
             "last_packet": None,
             "last_text": None,
             "last_notification": None,
             "packet_count": 0,
+            "last_error": None,
+            "rssi": None,
         }
         self.metrics: dict[str, float | int] = {}
         self.force_curve: list[int] = []
@@ -98,19 +114,18 @@ class SmartRowSession:
         self._unsubscribers: list[Callable[[], None]] = []
         self._connected = False
         self._initialised_event = asyncio.Event()
-        self._device_available = asyncio.Event()
-        self._current_ble_device: BLEDevice | None = None
+        self._monitor = LinkMonitor(hass.loop.time())
+        # Interrupts whatever the session is waiting for.
+        self._wake = asyncio.Event()
+        self._reconnect_requested = False
+        self._last_attempt = -inf
+        self._last_scan = -inf
+        self._scan_task: asyncio.Task[None] | None = None
 
     @callback
     def async_start(self) -> None:
-        """Watch for advertisements and begin the telemetry subscription."""
+        """Begin looking for SmartRow and subscribing to its telemetry."""
         self._unsubscribers = [
-            bluetooth.async_register_callback(
-                self._hass,
-                self._async_bluetooth_callback,
-                {"local_name": SMARTROW_LOCAL_NAME, "connectable": True},
-                bluetooth.BluetoothScanningMode.ACTIVE,
-            ),
             self._hass.bus.async_listen(
                 EVENT_HOMEASSISTANT_STOP, self._async_handle_hass_stop
             ),
@@ -123,10 +138,12 @@ class SmartRowSession:
         """Stop the subscription and wait until the device is disconnected."""
         while self._unsubscribers:
             self._unsubscribers.pop()()
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.wait([self._task])
-            self._task = None
+        tasks = [task for task in (self._task, self._scan_task) if task is not None]
+        self._task = self._scan_task = None
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
 
     async def _async_handle_hass_stop(self, _: Event) -> None:
         await self.async_stop()
@@ -143,7 +160,13 @@ class SmartRowSession:
         if not self._connected:
             # Queuing it now would reset whichever workout is connected next.
             raise HomeAssistantError(f"{SMARTROW_DEVICE_NAME} is not connected")
-        self._command_queue.put_nowait(SMARTROW_START_SESSION_COMMAND)
+        self._queue_command(SMARTROW_START_SESSION_COMMAND)
+
+    @callback
+    def async_reconnect(self) -> None:
+        """Drop any connection and look for SmartRow again right away."""
+        self._reconnect_requested = True
+        self._wake.set()
 
     @property
     def connected(self) -> bool:
@@ -174,35 +197,66 @@ class SmartRowSession:
 
     @callback
     def _async_set_status(self, status: str) -> None:
+        if status == self.status != "receiving":
+            return
         self.status = status
         self._async_notify_listeners()
 
     async def _async_run(self) -> None:
         """Keep a subscription while SmartRow is available, until cancelled."""
+        failures = 0
         while True:
+            advertisement = await self._async_wait_for_device()
+            self.diagnostics["rssi"] = advertisement.rssi
+            self._async_set_status("connecting")
+            self._monitor = LinkMonitor(self._hass.loop.time())
             try:
-                ble_device = self._get_current_ble_device()
-                if ble_device is None:
-                    await self._async_wait_for_device()
-                    continue
-                await self._async_run_connection(ble_device)
-            except (BleakError, TimeoutError):
-                _LOGGER.debug("SmartRow is waiting to reconnect", exc_info=True)
-            # Resolve again: the address or the best proxy may have changed.
-            self._current_ble_device = None
+                await self._async_run_connection(advertisement.device)
+            except SmartRowLinkLost as err:
+                self.diagnostics["last_error"] = str(err)
+                _LOGGER.debug("SmartRow connection ended: %s", err)
+            except (BleakError, TimeoutError, OSError, EOFError) as err:
+                # The text can contain the address, so expose only the type.
+                self.diagnostics["last_error"] = type(err).__name__
+                _LOGGER.debug("SmartRow connection failed", exc_info=True)
+            except Exception as err:  # An unexpected error must not end the retries.
+                self.diagnostics["last_error"] = type(err).__name__
+                if failures == 0:
+                    _LOGGER.exception("Unexpected SmartRow connection error")
+            failures = 0 if self._monitor.received else failures + 1
+            self._last_attempt = self._hass.loop.time()
             self._async_set_status("unavailable")
-            await asyncio.sleep(RECONNECT_DELAY_SECONDS)
+            if not self._reconnect_requested:
+                self._wake.clear()
+                await self._async_wait_for_wake(retry_delay(failures))
+
+    async def _async_wait_for_wake(self, seconds: float) -> None:
+        """Wait, but return early when something needs attention."""
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
 
     async def _async_run_connection(self, ble_device: BLEDevice) -> None:
         """Run one connection until it fails or the session is cancelled."""
+        disconnected = asyncio.Event()
+
+        def on_disconnect(_: BleakClientWithServiceCache) -> None:
+            disconnected.set()
+            self._wake.set()
+
+        # One attempt at a time, so that each uses the latest advertisement.
         client = await establish_connection(
             BleakClientWithServiceCache,
             ble_device,
             SMARTROW_DEVICE_NAME,
-            max_attempts=3,
+            disconnected_callback=on_disconnect,
+            max_attempts=1,
         )
         try:
             self._reset_connection_state()
+            # A request made while connecting is satisfied by this connection.
+            self._reconnect_requested = False
             self._connected = True
             await client.start_notify(
                 SMARTROW_TELEMETRY_CHARACTERISTIC_UUID, self._notification_handler
@@ -210,12 +264,15 @@ class SmartRowSession:
             await self._async_start_session(client)
             _LOGGER.debug("Listening for SmartRow telemetry")
             self._async_set_status("listening")
-            await self._async_send_heartbeats(client)
+            await self._async_exchange(client, disconnected)
         finally:
             self._connected = False
             try:
+                if not self._monitor.received:
+                    # Outdated cached services would break every later attempt.
+                    await client.clear_cache()
                 await client.disconnect()
-            except (BleakError, TimeoutError):
+            except (BleakError, TimeoutError, OSError, EOFError):
                 _LOGGER.debug("Unable to cleanly disconnect SmartRow", exc_info=True)
 
     def _reset_connection_state(self) -> None:
@@ -229,13 +286,34 @@ class SmartRowSession:
         self._peak_forces.clear()
         self._initialised_event.clear()
 
-    async def _async_send_heartbeats(self, client: BleakClientWithServiceCache) -> None:
-        """Keep telemetry enabled; a failed write ends the connection."""
+    @callback
+    def _queue_command(self, command: bytes) -> None:
+        """Send a command as soon as the connection is free."""
+        self._command_queue.put_nowait(command)
+        self._wake.set()
+
+    async def _async_exchange(
+        self, client: BleakClientWithServiceCache, disconnected: asyncio.Event
+    ) -> None:
+        """Send heartbeats and queued commands until the connection is lost."""
+        next_heartbeat = self._hass.loop.time()
         while True:
-            await self._async_write_command(client, SMARTROW_HEARTBEAT_COMMAND)
+            self._wake.clear()
+            now = self._hass.loop.time()
+            if disconnected.is_set():
+                raise SmartRowLinkLost("disconnected")
+            if self._reconnect_requested:
+                raise SmartRowLinkLost("reconnect requested")
+            if self._monitor.is_silent(now):
+                raise SmartRowLinkLost("stopped responding")
+            if now >= next_heartbeat:
+                await self._async_write_command(client, SMARTROW_HEARTBEAT_COMMAND)
+                next_heartbeat = now + SMARTROW_HEARTBEAT_INTERVAL_SECONDS
             while not self._command_queue.empty():
                 await self._async_write_command(client, self._command_queue.get_nowait())
-            await asyncio.sleep(SMARTROW_HEARTBEAT_INTERVAL_SECONDS)
+            await self._async_wait_for_wake(
+                max(0, next_heartbeat - self._hass.loop.time())
+            )
 
     async def _async_write_command(
         self, client: BleakClientWithServiceCache, command: bytes
@@ -251,67 +329,71 @@ class SmartRowSession:
         ``\rV@\r`` is the observed session-start/reset command. It is
         intentionally sent once per new BLE connection, not per heartbeat.
         """
-        await self._async_write_command(client, SMARTROW_HEARTBEAT_COMMAND)
-        try:
-            await asyncio.wait_for(
-                self._initialised_event.wait(), timeout=ACKNOWLEDGEMENT_TIMEOUT_SECONDS
-            )
-        except TimeoutError:
-            _LOGGER.warning("SmartRow did not acknowledge its telemetry heartbeat")
+        for _ in range(ACKNOWLEDGEMENT_ATTEMPTS):
+            await self._async_write_command(client, SMARTROW_HEARTBEAT_COMMAND)
+            try:
+                await asyncio.wait_for(
+                    self._initialised_event.wait(),
+                    timeout=ACKNOWLEDGEMENT_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                continue
+            await self._async_write_command(client, SMARTROW_START_SESSION_COMMAND)
             return
-        await self._async_write_command(client, SMARTROW_START_SESSION_COMMAND)
+        if not self._monitor.received:
+            raise SmartRowLinkLost("no response")
+        _LOGGER.debug("SmartRow sends data but did not acknowledge its heartbeat")
+
+    async def _async_wait_for_device(self) -> BluetoothServiceInfoBleak:
+        """Return SmartRow's latest advertisement once it is worth connecting.
+
+        This polls because Home Assistant does not call back for a repeated
+        identical advertisement, which is what a returning SmartRow sends.
+        """
+        while True:
+            self._wake.clear()
+            requested = self._reconnect_requested
+            self._reconnect_requested = False
+            now = self._hass.loop.time()
+            advertisements = list(
+                bluetooth.async_discovered_service_info(self._hass, connectable=True)
+            )
+            latest = latest_advertisement(advertisements, SMARTROW_LOCAL_NAME)
+            if latest is not None and (
+                requested
+                or is_fresh(latest, now, self._last_attempt)
+                or now - self._last_attempt >= STALE_RETRY_SECONDS
+            ):
+                return latest
+            scan_interval = (
+                CANDIDATE_SCAN_INTERVAL_SECONDS
+                if has_unnamed_candidate(advertisements, SMARTROW_SERVICE_UUID, now)
+                else ACTIVE_SCAN_INTERVAL_SECONDS
+            )
+            if requested or now - self._last_scan >= scan_interval:
+                self._async_start_active_scan(now)
+            self._async_set_status("waiting")
+            await self._async_wait_for_wake(DEVICE_POLL_SECONDS)
 
     @callback
-    def _async_bluetooth_callback(
-        self, discovery_info: BluetoothServiceInfoBleak, _: bluetooth.BluetoothChange
-    ) -> None:
-        """Keep the latest proxy-advertised device despite address rotation."""
-        if SMARTROW_SERVICE_UUID not in discovery_info.service_uuids:
-            return
-        self._address = discovery_info.address
-        self._current_ble_device = discovery_info.device
-        self._device_available.set()
-
-    async def _async_wait_for_device(self) -> None:
-        """Wait briefly for the proxy callback instead of missing a short advert."""
-        self._async_set_status("waiting")
-        self._device_available.clear()
-        try:
-            await asyncio.wait_for(
-                self._device_available.wait(), timeout=DEVICE_WAIT_SECONDS
+    def _async_start_active_scan(self, now: float) -> None:
+        """Ask scanners for device names, which passive scans can miss."""
+        self._last_scan = now
+        if self._scan_task is None or self._scan_task.done():
+            self._scan_task = self._hass.async_create_background_task(
+                bluetooth.async_request_active_scan(self._hass), "SmartRow active scan"
             )
-        except TimeoutError:
-            pass
-
-    def _get_current_ble_device(self) -> BLEDevice | None:
-        """Resolve SmartRow again when its rotating address has changed."""
-        if self._current_ble_device is not None:
-            return self._current_ble_device
-        ble_device = bluetooth.async_ble_device_from_address(
-            self._hass, self._address, connectable=True
-        )
-        if ble_device is not None:
-            return ble_device
-
-        for discovery_info in bluetooth.async_discovered_service_info(
-            self._hass, connectable=True
-        ):
-            if (
-                discovery_info.name == SMARTROW_LOCAL_NAME
-                and SMARTROW_SERVICE_UUID in discovery_info.service_uuids
-            ):
-                self._address = discovery_info.address
-                return discovery_info.device
-        return None
 
     @callback
     def _notification_handler(self, _: Any, data: bytearray) -> None:
         """Decode every frame completed by one BLE notification."""
+        self._monitor.record(self._hass.loop.time())
         self.diagnostics["last_notification"] = bytes(data).hex()
         for frame in self._frames.feed(bytes(data)):
             if frame:
                 self._handle_frame(frame)
             else:
+                self._monitor.acknowledge()
                 self._initialised_event.set()
         self._async_set_status("receiving")
 
@@ -339,17 +421,17 @@ class SmartRowSession:
     def _queue_protocol_response(self, frame: str) -> None:
         """Continue the v3 telemetry handshake from complete text frames."""
         if frame.startswith("SmartRow 'V3."):
-            self._command_queue.put_nowait(SMARTROW_CONFIG_REQUEST_COMMAND)
-            self._command_queue.put_nowait(SMARTROW_REMOTE_REQUEST_COMMAND)
+            self._queue_command(SMARTROW_CONFIG_REQUEST_COMMAND)
+            self._queue_command(SMARTROW_REMOTE_REQUEST_COMMAND)
         elif "E>" in frame:
-            self._command_queue.put_nowait(SMARTROW_KEYLOCK_REQUEST_COMMAND)
+            self._queue_command(SMARTROW_KEYLOCK_REQUEST_COMMAND)
         elif frame.startswith("KEYLOCK"):
             key = key_for_challenge(frame)
             if key is not None:
                 self._keylock_response = key
-                self._command_queue.put_nowait(f"\r{key}\r".encode())
+                self._queue_command(f"\r{key}\r".encode())
             else:
                 _LOGGER.warning("SmartRow sent an invalid key-lock challenge")
         elif self._keylock_response is not None and frame == self._keylock_response:
             self._keylock_response = None
-            self._command_queue.put_nowait(SMARTROW_START_SESSION_COMMAND)
+            self._queue_command(SMARTROW_START_SESSION_COMMAND)

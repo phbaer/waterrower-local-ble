@@ -58,6 +58,7 @@ adapter.
 | `custom_components/waterrower_ble/stroke_clock.py` | Dependency-free stroke timing from late reports |
 | `custom_components/waterrower_ble/protocol.py` | Dependency-free command encoding |
 | `custom_components/waterrower_ble/smartrow_session.py` | SmartRow connection, handshake, and shared telemetry |
+| `custom_components/waterrower_ble/smartrow_link.py` | Dependency-free rules for finding SmartRow and noticing a dead connection |
 | `custom_components/waterrower_ble/smartrow_protocol.py` | Dependency-free SmartRow frame decoding |
 | `custom_components/waterrower_ble/sensor.py`, `button.py` | SmartRow entities, thin views of the session |
 | `custom_components/waterrower_ble/services.yaml` | Per-LED service declaration |
@@ -79,6 +80,13 @@ Rowing effects are the exception: the light entity reads the SmartRow session
 It holds the connection while the SmartRow is connected and releases it after
 that, when the effect is replaced, or when the entity is removed. The
 full-scale power and rhythm lead time are options of the LightRing config entry and apply live.
+
+The SmartRow session polls Home Assistant's Bluetooth history once a second
+while disconnected, because Home Assistant does not call back for a repeated
+identical advertisement. It connects to the newest SmartRow address heard since
+the last attempt, makes one attempt at a time, and requests an active scan every
+five minutes while waiting. It drops a connection that delivers no data, and one
+that stops acknowledging heartbeats for 10 seconds after having done so before.
 
 The `waterrower_ble.set_pixels` service takes a Bluetooth address and up
 to 52 RGB triplets. Entries are sent in physical ring order; missing entries are

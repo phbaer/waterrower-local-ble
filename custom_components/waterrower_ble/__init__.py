@@ -72,7 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hass.config_entries.async_forward_entry_setups(entry, LIGHTRING_PLATFORMS)
         return True
 
-    session = SmartRowSession(hass, entry)
+    session = SmartRowSession(hass)
     entry.runtime_data = session
     await hass.config_entries.async_forward_entry_setups(entry, SMARTROW_PLATFORMS)
     session.async_start()

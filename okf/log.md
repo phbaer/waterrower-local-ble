@@ -1,5 +1,10 @@
 # Directory Update Log
 
+## 2026-12-25
+
+* **Update**: Documented how the SmartRow session finds, retries, and drops
+  connections.
+
 ## 2026-12-24
 
 * **Update**: Documented the SmartRow session module, the supported Python
